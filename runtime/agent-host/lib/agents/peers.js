@@ -121,6 +121,30 @@ export class Peers {
     return { agents, sessions };
   }
 
+  /** Sessions a driver can resume, awake or not; for putting an existing conversation in a room. */
+  async savedSessions() {
+    const out = [];
+    for (const driver of this.#drivers) {
+      if (typeof driver.savedSessions !== 'function') continue;
+      try {
+        out.push(...(await driver.savedSessions()) ?? []);
+      } catch { /* a backend that cannot list its sessions just contributes none */ }
+    }
+    return out;
+  }
+
+  /** The events of a session's whole history as its driver has them; never starts an agent. */
+  async history(key) {
+    if (this.#away(key)) return undefined;
+    const driver = this.#driver(key);
+    if (typeof driver?.history !== 'function') return undefined;
+    try {
+      return await driver.history(key);
+    } catch (error) {
+      return { events: [], complete: false, error: String(error?.message ?? error) };
+    }
+  }
+
   describe(key) {
     return this.#away(key) ? this.others.describe(key) : this.#driver(key)?.describe(key);
   }
@@ -143,7 +167,14 @@ export class Peers {
     }
     for (const driver of this.#drivers) {
       if (!(await driver.agents()).some(({ id }) => id === agent)) continue;
-      if (key) try { return await (options ? driver.open(agent, cwd, key.slice(key.indexOf('/') + 1), options) : driver.open(agent, cwd, key.slice(key.indexOf('/') + 1))); } catch { afresh?.(); }
+      if (key) try {
+        return await (options ? driver.open(agent, cwd, key.slice(key.indexOf('/') + 1), options) : driver.open(agent, cwd, key.slice(key.indexOf('/') + 1)));
+      } catch (error) {
+        // A seat bound to a session that existed before the room keeps that session: never
+        // quietly start a new one in its place. Only the room's own seats start afresh.
+        if (options?.exact) throw error;
+        afresh?.();
+      }
       return options ? driver.open(agent, cwd, undefined, options) : driver.open(agent, cwd);
     }
     throw new PeerError(`there is no ${agent} on this host`);

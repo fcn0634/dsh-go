@@ -91,6 +91,12 @@ class RoomRecord {
 
   /// A person deleted this room.
   late final bool deleted = json['deleted'] == true;
+
+  /// What an existing conversation brought with it when its seat joined; null for an ordinary message.
+  late final JsonMap? carry = asMap(json['carry']);
+
+  /// What a seat says after a turn in its own conversation window, not one the room woke it for.
+  late final bool mirror = json['mirror'] == true;
 }
 
 List<String> _strings(Object? json) => [for (final each in asListOrEmpty(json)) ?asString(each)];

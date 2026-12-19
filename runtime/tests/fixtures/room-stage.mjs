@@ -10,9 +10,10 @@ import { Rooms } from '../../agent-host/lib/agents/rooms.js';
 
 export const tick = () => new Promise(resolve => setImmediate(resolve));
 
-/** A host whose agents do what `play(turn)` says. */
-export async function stage(t, agents, play, dataRoot, id = 'host') {
+/** A host whose agents do what `play(turn)` says. `extra.saved`/`extra.history` describe stored sessions. */
+export async function stage(t, agents, play, dataRoot, id = 'host', extra = {}) {
   dataRoot ??= await mkdtemp(join(tmpdir(), 'dsh-go-rooms-'));
+  const saved = extra.saved ?? new Map(), histories = extra.history ?? new Map();
   const sessions = new Map(), forgotten = new Set(), node = new Node(id, { journal: { push() {}, flat: () => [] } }); let peers, opened = 0, running = 0;
   const run = async (key, id, text) => {
     const session = sessions.get(key);
@@ -35,6 +36,8 @@ export async function stage(t, agents, play, dataRoot, id = 'host') {
     stop: async key => { sessions.get(key).stop = true; }, idle: key => sessions.has(key) && !sessions.get(key).busy,
     describe: key => sessions.has(key) ? { key, agent: sessions.get(key).agent, label: sessions.get(key).agent.toUpperCase(), cwd: sessions.get(key).cwd ?? '/work', busy: sessions.get(key).busy } : undefined,
     sessions: () => [...sessions.keys()].map(driver.describe), read: () => [],
+    savedSessions: async () => [...saved.values()],
+    history: async key => histories.get(key),
   };
   peers = new Peers([driver]);
   const rooms = peers.rooms = new Rooms({ node, peers, dataRoot });
@@ -52,7 +55,7 @@ export async function stage(t, agents, play, dataRoot, id = 'host') {
   const room = id => { const log = new RoomLog('reader'); for (const [, record] of node.feed(`t/${id}`).entries.values()) log.know(record); return log; };
   const said = id => room(id).all().filter(record => record.say).map(({ by, say }) => `${by}: ${say}`);
   const tasks = id => [...room(id).board().values()].map(({ title, state, who, result }) => [title, state, who, result].filter(Boolean).join(' '));
-  return { node, peers, rooms, sessions, forgotten, open: agent => driver.open(agent, "/work"), running: () => running, settle, room, said, tasks, dataRoot, talk: (key, text) => run(key, undefined, text), person: async (agent, text) => { const key = await driver.open(agent, '/work'); await run(key, undefined, text); return key; } };
+  return { node, peers, rooms, sessions, saved, histories, forgotten, open: agent => driver.open(agent, "/work"), running: () => running, settle, room, said, tasks, dataRoot, talk: (key, text) => run(key, undefined, text), person: async (agent, text) => { const key = await driver.open(agent, '/work'); await run(key, undefined, text); return key; } };
 }
 export const idOf = (text, title) => new RegExp(`- (t\\w+) "${title}"`).exec(text)[1];
 export const offered = text => /Take it \(work with take: "(t\w+)"\)/.exec(text)?.[1];

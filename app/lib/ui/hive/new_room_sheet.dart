@@ -3,6 +3,7 @@
 
 import 'dart:async';
 
+import 'package:dsh_client/dsh_client.dart' show HiveSeatSpec, HiveSessionOption;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -22,6 +23,7 @@ import '../workspace/workspaces_page.dart' show WorkspacesPage;
 import 'hive_bits.dart';
 import 'hive_how.dart';
 import 'hive_mode_badge.dart';
+import 'room_sessions_sheet.dart';
 
 /// The room opened, once it is there; null when the person left it.
 Future<String?> showNewRoomSheet(BuildContext context) =>
@@ -45,6 +47,9 @@ class _NewRoomSheetState extends ConsumerState<_NewRoomSheet> {
 
   /// Per-agent permission mode overrides keyed by [_pickKey].
   final _modes = <String, String>{};
+  /// Existing conversations to seat in this new room.
+  final _seats = <({HiveSource device, HiveSessionOption session})>[];
+  var _seatHistory = 'digest', _seatMirror = true;
   bool _each = false, _opening = false;
 
   String _pickKey(_Pick pick) => '${pick.device.host.kind.name}:${pick.device.host.id}/${pick.agent.id}';
@@ -67,6 +72,15 @@ class _NewRoomSheetState extends ConsumerState<_NewRoomSheet> {
     if (chosen != null && mounted) setState(() => _modes[_pickKey(pick)] = chosen);
   }
 
+  Future<void> _pickSeat() async {
+    final devices = [
+      for (final device in ref.read(hiveSourcesProvider))
+        if (device.watch != null && device.view.roomCaps.existingSessions) device,
+    ];
+    final picked = await pickRoomSession(context, devices: devices);
+    if (picked != null && mounted) setState(() => _seats.add(picked));
+  }
+
   @override
   void dispose() {
     _text.dispose();
@@ -79,23 +93,37 @@ class _NewRoomSheetState extends ConsumerState<_NewRoomSheet> {
     Feel.press();
     setState(() => _opening = true);
     final navigator = Navigator.of(context), cwd = ref.read(agentNewChatCwdProvider);
-    final home = picked.first.device, active = ref.read(activeHostProvider);
-    final hostId = home.direct ? home.view.id : home.watch!.view.id;
+    final home = picked.isNotEmpty ? picked.first.device : _seats.first.device, active = ref.read(activeHostProvider);
+    final hostId = home.view.id.isEmpty ? home.watch!.view.id : home.view.id;
     final far = [for (final pick in picked) pick.device].where((device) => device != home && device.host == active);
     String name(_Pick pick) => (hostId.isEmpty ? pick.device == home : pick.device.view.id == hostId)
         ? pick.agent.id
         : '${pick.agent.id}@${pick.device.view.id}';
     String? room;
     await hiveTry(context, () async {
+      final history = {'mode': _seatHistory};
       room = await home.watch!.openRoom(
         text: _text.text.trim(),
         agents: picked.map(name).toList(),
+        seats: [
+          for (final seat in _seats)
+            if (seat.device.view.id == hostId)
+              HiveSeatSpec(session: seat.session.key, history: history, mirror: _seatMirror),
+        ],
         cwd: cwd,
         folders: {if (cwd != null && cwd.isNotEmpty && far.isNotEmpty) far.first.view.id: cwd},
         modes: {for (final pick in picked) name(pick): _modeOf(pick)},
         each: _each,
         first: _each ? const [] : first.map(name).toList(),
       );
+      if (room == null) return;
+      for (final seat in _seats.where((seat) => seat.device.view.id != hostId)) {
+        final made = await home.watch!.addSeat(room!, agent: '${seat.session.agent}@${seat.device.view.id}');
+        final id = made['seat'];
+        if (id is! String) throw StateError('seat was not made');
+        await seat.device.watch!.bindSeat(room!, id, seat.session.key,
+            lead: hostId, history: history, mirror: _seatMirror);
+      }
     });
     if (!mounted) return;
     if (room == null) return setState(() => _opening = false);
@@ -298,6 +326,68 @@ class _NewRoomSheetState extends ConsumerState<_NewRoomSheet> {
                     ),
                   ),
                 ),
+              part(
+                Localizations.localeOf(context).languageCode == 'zh' ? '已有会话' : 'Existing conversations',
+                Column(
+                  key: const ValueKey('new-room-seats'),
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final seat in _seats)
+                      ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          seat.session.title.isEmpty ? seat.session.key : seat.session.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text(seat.device.name),
+                        trailing: IconButton(
+                          icon: const Icon(Icons.remove_circle_outline),
+                          onPressed: _opening ? null : () => setState(() => _seats.remove(seat)),
+                        ),
+                      ),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton(
+                        key: const ValueKey('new-room-add-session'),
+                        onPressed: _opening ? null : () => unawaited(_pickSeat()),
+                        child: Text(Localizations.localeOf(context).languageCode == 'zh'
+                            ? '选择已有会话'
+                            : 'Choose an existing conversation'),
+                      ),
+                    ),
+                    if (_seats.isNotEmpty) ...[
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          for (final mode in ['off', 'digest', 'full'])
+                            ChoiceChip(
+                              label: Text(
+                                mode == 'off'
+                                    ? (Localizations.localeOf(context).languageCode == 'zh' ? '不载入' : 'Nothing')
+                                    : mode == 'digest'
+                                    ? (Localizations.localeOf(context).languageCode == 'zh' ? '压缩摘要' : 'Compressed')
+                                    : (Localizations.localeOf(context).languageCode == 'zh' ? '完整历史' : 'Full'),
+                              ),
+                              selected: _seatHistory == mode,
+                              onSelected: _opening ? null : (_) => setState(() => _seatHistory = mode),
+                            ),
+                        ],
+                      ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(Localizations.localeOf(context).languageCode == 'zh'
+                            ? '原窗口的后续对话也同步到群'
+                            : 'Bring later replies from the original window here'),
+                        value: _seatMirror,
+                        onChanged: _opening ? null : (value) => setState(() => _seatMirror = value),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
               // Who starts on it, when there is somebody to leave out.
               ExpandReveal(
                 open: !_each && picked.length > 1,
@@ -354,7 +444,7 @@ class _NewRoomSheetState extends ConsumerState<_NewRoomSheet> {
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: SheetTitleBar.inset),
                 child: FilledButton(
-                  onPressed: _text.text.trim().isEmpty || picked.isEmpty || _opening
+                  onPressed: _text.text.trim().isEmpty || (picked.isEmpty && _seats.isEmpty) || _opening
                       ? null
                       : () => unawaited(_start(picked, starters)),
                   child: Text(l10n.hiveNewRoomStart),

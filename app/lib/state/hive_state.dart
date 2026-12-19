@@ -1139,10 +1139,14 @@ Future<void> rebindHiveSeat(
   String? session,
   String? cwd,
   String? mode,
+  String? name,
+  Map<String, Object?>? history,
+  bool? mirror,
 }) async {
   final watch = room.source.watch;
   if (watch == null) throw const DshClosedException('room host is not connected');
-  await watch.rebindSeat(room.id, seatId, agent: agent, session: session, cwd: cwd, mode: mode);
+  await watch.rebindSeat(room.id, seatId,
+      agent: agent, session: session, cwd: cwd, mode: mode, name: name, history: history, mirror: mirror);
 }
 
 /// Permanently deletes [room] on its Host and stops active work in it.

@@ -64,8 +64,50 @@ typedef HiveTalk = ({int time, String from, String to, PeerMessageKind kind, Str
 /// Something said along with the words: a picture or any file.
 typedef HiveAttachment = ({String name, String mediaType, Uint8List bytes});
 
+/// A stored conversation to seat in a room instead of starting a new one with its agent.
+class HiveSeatSpec {
+  const HiveSeatSpec({required this.session, this.name, this.mode, this.history, this.mirror});
+
+  /// `<agent>/<session>` on the Host the room is opened on.
+  final String session;
+  final String? name;
+  final String? mode;
+
+  /// `{mode: 'off' | 'digest' | 'full', kinds?: ['messages','tools','reasoning']}`; omitted means the default (compressed, all kinds).
+  final Map<String, Object?>? history;
+
+  /// Bring answers said in the original window back to the room; omitted means on for an imported session.
+  final bool? mirror;
+
+  Map<String, Object?> toJson() => {
+    'session': session,
+    'name': ?name,
+    'mode': ?mode,
+    'history': ?history,
+    'mirror': ?mirror,
+  };
+}
+
+/// A stored session a Host can seat, as its room member picker shows it.
+typedef HiveSessionOption = ({
+  String key,
+  String agent,
+  String label,
+  String title,
+  String cwd,
+  int? updatedAt,
+  String? model,
+  bool archived,
+  bool live,
+  List<({String room, String title})> seatedIn,
+});
+
 /// What a Host takes with one message, from its `here.files`; a Host without it takes no attachments.
 typedef HiveAttachmentLimits = ({int maxFiles, int maxFileBytes, int maxMessageBytes});
+
+/// Room features a Host offers; an older Host has none of them and the App hides their entries.
+typedef HiveRoomCaps = ({bool existingSessions, bool history, bool mirror, bool remoteBind});
+const HiveRoomCaps noHiveRoomCaps = (existingSessions: false, history: false, mirror: false, remoteBind: false);
 
 /// One Host's part of the hive, as it is known now.
 class HiveHostView {
@@ -80,6 +122,7 @@ class HiveHostView {
     this.isPhone = false,
     this.neighbours = const [],
     this.deletedRooms = const {},
+    this.roomCaps = noHiveRoomCaps,
   });
 
   static const empty = HiveHostView(id: '', name: '', agents: [], sessions: [], rooms: {}, talk: []);
@@ -108,6 +151,9 @@ class HiveHostView {
 
   /// Room ids tombstoned as deleted on this Host so stale copies on other devices do not resurrect them.
   final Set<String> deletedRooms;
+
+  /// What the room member picker may offer; false on Hosts that predate these operations.
+  final HiveRoomCaps roomCaps;
 }
 
 class _NeighbourWatch {
@@ -441,6 +487,15 @@ class HiveWatch {
       isPhone: here['phone'] == true,
       neighbours: neighbours,
       deletedRooms: Set.unmodifiable(deleted),
+      roomCaps: switch (asMap(here['roomCaps'])) {
+        final caps? => (
+          existingSessions: caps['existingSessions'] == true,
+          history: caps['history'] == true,
+          mirror: caps['mirror'] == true,
+          remoteBind: caps['remoteBind'] == true,
+        ),
+        null => noHiveRoomCaps,
+      },
     );
   }
 
@@ -480,7 +535,8 @@ class HiveWatch {
   /// else in the folder there named like [cwd].
   Future<String> openRoom({
     required String text,
-    required List<String> agents,
+    List<String> agents = const [],
+    List<HiveSeatSpec> seats = const [],
     String? title,
     String? cwd,
     Map<String, String> folders = const {},
@@ -493,6 +549,7 @@ class HiveWatch {
         await _channel.request('room-open', {
           'text': text,
           'agents': agents,
+          if (seats.isNotEmpty) 'seats': [for (final seat in seats) seat.toJson()],
           'title': ?title,
           'cwd': ?cwd,
           if (folders.isNotEmpty) 'folders': folders,
@@ -522,6 +579,9 @@ class HiveWatch {
     String? session,
     String? cwd,
     String? mode,
+    String? name,
+    Map<String, Object?>? history,
+    bool? mirror,
   }) => _channel.request('room-seat-rebind', {
     'room': room,
     'seat': seat,
@@ -529,7 +589,94 @@ class HiveWatch {
     'session': ?session,
     'cwd': ?cwd,
     'mode': ?mode,
+    'name': ?name,
+    'history': ?history,
+    'mirror': ?mirror,
   });
+
+  /// Adds a seat to an open room. With [session] it seats that stored conversation here;
+  /// with [agent] it makes an unbound seat, then [bindSeat] on the session's own device binds it.
+  Future<JsonMap> addSeat(
+    String room, {
+    String? agent,
+    String? session,
+    String? name,
+    String? mode,
+    Map<String, Object?>? history,
+    bool? mirror,
+  }) async => asMapOrEmpty(await _channel.request('room-seat-add', {
+    'room': room,
+    'agent': ?agent,
+    'session': ?session,
+    'name': ?name,
+    'mode': ?mode,
+    'history': ?history,
+    'mirror': ?mirror,
+  }));
+
+  /// Binds a seat on this Host to a stored session on this Host, for a room kept on [lead].
+  Future<JsonMap> bindSeat(
+    String room,
+    String seat,
+    String session, {
+    String? lead,
+    String? name,
+    Map<String, Object?>? history,
+    bool? mirror,
+  }) async => asMapOrEmpty(await _channel.request('room-seat-bind', {
+    'room': room,
+    'seat': seat,
+    'session': session,
+    'lead': ?lead,
+    'name': ?name,
+    'history': ?history,
+    'mirror': ?mirror,
+  }));
+
+  /// Stored sessions on this Host that a room may seat, marked when already seated.
+  Future<List<HiveSessionOption>> sessionOptions() async {
+    final result = asMapOrEmpty(await _channel.request('room-session-options', const {}));
+    return [
+      for (final row in asListOrEmpty(result['sessions']).map(asMapOrEmpty))
+        if (asString(row['key']) case final key?)
+          (
+            key: key,
+            agent: asString(row['agent']) ?? key.split('/').first,
+            label: asString(row['label']) ?? key.split('/').first,
+            title: asString(row['title']) ?? '',
+            cwd: asString(row['cwd']) ?? '',
+            updatedAt: asInt(row['updatedAt']),
+            model: asString(row['model']),
+            archived: row['archived'] == true,
+            live: row['live'] == true,
+            seatedIn: [
+              for (final held in asListOrEmpty(row['seatedIn']).map(asMapOrEmpty))
+                if (asString(held['room']) case final id?) (room: id, title: asString(held['title']) ?? ''),
+            ],
+          ),
+    ];
+  }
+
+  /// A piece of the words kept for an imported history; [next] is null on the last piece.
+  Future<({String data, int offset, int? next, int total})> roomCarry(
+    String room,
+    String id, {
+    int offset = 0,
+    int? limit,
+  }) async {
+    final result = asMapOrEmpty(await _channel.request('room-carry', {
+      'room': room,
+      'id': id,
+      'offset': offset,
+      'limit': ?limit,
+    }));
+    return (
+      data: asString(result['data']) ?? '',
+      offset: asInt(result['offset']) ?? offset,
+      next: asInt(result['next']),
+      total: asInt(result['total']) ?? 0,
+    );
+  }
 
   /// Speaks in a room: to everybody, or to the seat [to], with [attachments] if any. Only for a Host
   /// that takes them ([HiveHostView.attachments]): an older one would drop them without a word.

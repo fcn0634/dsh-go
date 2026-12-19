@@ -2246,6 +2246,42 @@ export class AgentHub {
       idle: key => live(key) !== undefined && resting(live(key)),
       describe: key => live(key) && describe(live(key)),
       sessions: () => [...this.#live.values()].map(describe),
+      // Sessions a room may seat by binding them, awake or asleep. Catalogs are the
+      // backend's own resume list; live sessions without one are still listed.
+      savedSessions: async () => {
+        const out = [], seen = new Set(), { backends } = await this.#backends();
+        for (const backend of backends.values()) {
+          if (!backend.catalog) continue;
+          try {
+            for (const row of await this.sessions(backend.id, {})) {
+              const key = `${backend.id}/${row.id}`;
+              seen.add(key);
+              out.push({
+                key, agent: backend.id, label: backend.descriptor?.label ?? backend.id,
+                title: row.title || '', cwd: row.cwd ?? '', updatedAt: row.updatedAt ?? null,
+                ...(row.model ? { model: row.model } : {}),
+              });
+            }
+          } catch { /* one backend's catalog being unavailable does not hide the others */ }
+        }
+        for (const entry of this.#live.values()) {
+          if (seen.has(entry.key)) continue;
+          const info = describe(entry);
+          out.push({ key: entry.key, agent: info.agent, label: info.label, title: info.title ?? '', cwd: info.cwd ?? '', updatedAt: null });
+        }
+        return out;
+      },
+      // Its whole readable history, never starting the backend to get it. A backend that
+      // can only preview part of its log says so with complete: false.
+      history: async key => {
+        const slash = key.indexOf('/');
+        if (slash <= 0 || slash === key.length - 1) return undefined;
+        const running = this.#live.get(key);
+        if (running) return { events: logOf(running), complete: true };
+        const backendId = key.slice(0, slash), sessionId = key.slice(slash + 1);
+        const preview = await this.preview(backendId, sessionId, { limit: 5000 }).catch(() => null);
+        return preview ? { events: preview.events, complete: !preview.hasEarlier } : undefined;
+      },
       read: async key => {
         if (live(key)) return peerMessagesOf(logOf(live(key)));
         if (this.#closedLogs.has(key)) return this.#closedLogs.get(key).messages;

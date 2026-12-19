@@ -63,6 +63,18 @@ function windowOf(raw) {
   return { count, skipFromStart, ...(sourceCursor === undefined ? {} : { sourceCursor }) };
 }
 
+/** What of an older conversation to carry into a room: nothing, a compressed view of all of it, or all of it. */
+function historyOf(raw) {
+  if (raw === undefined || raw === null) return undefined;
+  if (raw === false || raw === 'off' || (raw && typeof raw === 'object' && raw.mode === 'off')) return { mode: 'off' };
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw bad('history must be an object, "off" or false');
+  const kinds = Array.isArray(raw.kinds)
+    ? [...new Set(raw.kinds.filter(kind => ['messages', 'tools', 'reasoning'].includes(kind)))]
+    : undefined;
+  if (raw.kinds !== undefined && (!Array.isArray(raw.kinds) || kinds.length === 0)) throw bad('history kinds are messages, tools and reasoning');
+  return { mode: raw.mode === 'full' ? 'full' : 'digest', ...(kinds ? { kinds } : {}) };
+}
+
 /** A reply the channel cannot carry fails here instead of breaking the frame. */
 function fitting(message, result, code, what) {
   if (Buffer.byteLength(JSON.stringify({ id: message.id, ok: true, result })) > MAX_MESSAGE) throw new AgentError(code, `${what} exceeds the channel message limit`);
@@ -106,15 +118,28 @@ export function createAgentCommands(hub, {
     },
     // Rooms (rooms.js): what they look like is read from their feeds.
     async 'room-open'(message) {
-      const text = str(message.text, 100_000), agents = message.agents;
+      const text = str(message.text, 100_000), agents = message.agents ?? [];
+      const rawSeats = message.seats ?? [];
       if (!text?.trim() || !Array.isArray(agents) || agents.length > 16 || agents.some(id => !str(id, 128))) throw bad('text and agents are required');
+      if (!Array.isArray(rawSeats) || rawSeats.length > 16 || agents.length + rawSeats.length > 16) throw bad('seats must be a list of at most 16 members in all');
+      const seats = rawSeats.map(raw => {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw bad('each seat must be an object');
+        const session = str(raw.session, 1024)?.trim();
+        if (!session) throw bad('each chosen seat needs a session');
+        const name = str(raw.name, 64)?.trim(), mode = str(raw.mode, 128)?.trim();
+        return {
+          session, ...(name ? { name } : {}), ...(mode ? { mode } : {}),
+          ...(raw.history === undefined ? {} : { history: historyOf(raw.history) }),
+          ...(raw.mirror === undefined ? {} : { mirror: raw.mirror === true }),
+        };
+      });
       const folders = Object.fromEntries(Object.entries(message.folders ?? {}).filter(([host, cwd]) => str(host, 64) && str(cwd)));
       if (message.modes !== undefined && (!message.modes || typeof message.modes !== 'object' || Array.isArray(message.modes))) {
         throw bad('modes must be an object');
       }
       const modes = Object.fromEntries(Object.entries(message.modes ?? {}).filter(([agent, mode]) => str(agent, 128) && str(mode, 128)));
-      const first = Array.isArray(message.first) ? message.first.filter(id => agents.includes(id)) : [];
-      return { room: await hub.rooms.open({ title: str(message.title, 200)?.trim(), agents, cwd: folderOf(str(message.cwd)) || homedir(), folders, ...(Object.keys(modes).length > 0 ? { modes } : {}), each: message.each === true, first, text }) };
+      const first = Array.isArray(message.first) ? message.first.filter(id => str(id, 1024)) : [];
+      return { room: await hub.rooms.open({ title: str(message.title, 200)?.trim(), agents, seats, cwd: folderOf(str(message.cwd)) || homedir(), folders, ...(Object.keys(modes).length > 0 ? { modes } : {}), each: message.each === true, first, text }) };
     },
     async 'room-say'(message) {
       const text = str(message.text, 100_000);
@@ -174,8 +199,50 @@ export function createAgentCommands(hub, {
       const session = str(message.session, 1024)?.trim() || undefined;
       const cwd = folderOf(str(message.cwd))?.trim() || undefined;
       const mode = str(message.mode, 128)?.trim() || undefined;
-      await hub.rooms.rebindSeat({ room, seat, agent, session, cwd, mode });
+      const name = str(message.name, 64)?.trim() || undefined;
+      await hub.rooms.rebindSeat({
+        room, seat, agent, session, cwd, mode, name,
+        history: historyOf(message.history),
+        mirror: message.mirror === undefined ? undefined : message.mirror === true,
+      });
       return {};
+    },
+    async 'room-seat-add'(message) {
+      const room = str(message.room, 64);
+      if (!room) throw bad('room is required');
+      return await hub.rooms.addSeat({
+        room,
+        agent: str(message.agent, 128)?.trim() || undefined,
+        session: str(message.session, 1024)?.trim() || undefined,
+        name: str(message.name, 64)?.trim() || undefined,
+        mode: str(message.mode, 128)?.trim() || undefined,
+        cwd: folderOf(str(message.cwd))?.trim() || undefined,
+        history: historyOf(message.history),
+        mirror: message.mirror === undefined ? undefined : message.mirror === true,
+      });
+    },
+    async 'room-seat-bind'(message) {
+      const room = str(message.room, 64), seat = str(message.seat, 128), session = str(message.session, 1024)?.trim();
+      if (!room || !seat || !session) throw bad('room, seat and session are required');
+      return await hub.rooms.bindSeat({
+        room, seat, session,
+        lead: str(message.lead, 64)?.trim() || undefined,
+        name: str(message.name, 64)?.trim() || undefined,
+        history: historyOf(message.history),
+        mirror: message.mirror === undefined ? undefined : message.mirror === true,
+      });
+    },
+    async 'room-session-options'() {
+      return await hub.rooms.sessionOptions();
+    },
+    async 'room-carry'(message) {
+      const room = str(message.room, 64), id = str(message.id, 64);
+      if (!room || !id) throw bad('room and id are required');
+      return await hub.rooms.carry({
+        room, id,
+        offset: Number.isSafeInteger(message.offset) ? message.offset : 0,
+        limit: Number.isSafeInteger(message.limit) ? message.limit : undefined,
+      });
     },
     async 'room-delete'(message) {
       const room = str(message.room, 64);

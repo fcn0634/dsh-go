@@ -16,6 +16,7 @@ import '../common/sheet_title_bar.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'hive_bits.dart';
+import 'room_sessions_sheet.dart';
 
 /// Prompts the person to confirm deleting [room], stating what is removed and what is kept.
 /// Returns true once the room has been deleted on its Host.
@@ -162,6 +163,24 @@ class _HiveSeatActionsSheetState extends State<_HiveSeatActionsSheet> {
     await _run('remove', () => removeHiveSeat(widget.room, widget.seat.id), removed: true);
   }
 
+  Future<void> _pickSession() async {
+    final devices = [
+      for (final device in widget.model.devices)
+        if (device.watch != null && device.view.id == widget.seat.node && device.view.roomCaps.existingSessions) device,
+    ];
+    final picked = await pickRoomSession(context, devices: devices);
+    if (picked == null || !mounted) return;
+    final history = {'mode': 'digest'};
+    await _run('session', () async {
+      if (picked.device.view.id == widget.room.source.view.id) {
+        await rebindHiveSeat(widget.room, widget.seat.id, session: picked.session.key, history: history, mirror: true);
+      } else {
+        await picked.device.watch!.bindSeat(widget.room.id, widget.seat.id, picked.session.key,
+            lead: widget.room.source.view.id, history: history, mirror: true);
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
@@ -248,6 +267,17 @@ class _HiveSeatActionsSheetState extends State<_HiveSeatActionsSheet> {
                         ? () => unawaited(_run('rebind', () => rebindHiveSeat(widget.room, widget.seat.id)))
                         : null,
                     trailing: _busy == 'rebind' ? busyGlyph() : null,
+                  ),
+                  ListPageRow(
+                    key: const ValueKey('room-seat-rebind-session'),
+                    leading: Icon(AppIcons.chat, size: 18, color: theme.colorScheme.onSurfaceVariant),
+                    title: Localizations.localeOf(context).languageCode == 'zh' ? '接入已有会话' : 'Use an existing conversation',
+                    subtitle: Localizations.localeOf(context).languageCode == 'zh'
+                        ? '保留原会话的上下文，继续在同一个对话里工作'
+                        : 'Keep its context and continue in the same conversation',
+                    subtitleMaxLines: 2,
+                    onTap: _busy == null ? () => unawaited(_pickSession()) : null,
+                    trailing: _busy == 'session' ? busyGlyph() : null,
                   ),
                   if (candidates.isNotEmpty)
                     ListPageRow(

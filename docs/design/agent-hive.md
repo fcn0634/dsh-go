@@ -86,8 +86,13 @@ App 在 Agent 通道上发 `{op:"link", node}`，主机回 `{node}`，之后同�
 {id, at: [逻辑时钟, 节点], time, by, …}
   open  {title, cwd, each}       这个群要做什么；each 表示各答各的
   seat  {id, agent, node, label, cwd} 一个成员，node 是它所在的主机
+  seatMirror {seat, on}          这个成员的会话原窗口里直接聊的回复，要不要也贴回群里（最后一条生效）
+  seatRebind {seat, agent?, name?, reset?} 成员改绑另一个会话、昵称或 Agent（最后一条生效）
+  seatRemove {seat}              成员离开这个群
   say   文字, to: [成员]          不写 to 就是对所有人；start 标出开群时说的，about 是它回答的任务；
                                  files 是人随话附上的图片和文件，见下「图片和文件」
+                                 carry 是成员入群时从旧会话带入历史：{seat, id, mode, kinds, counts, host}；
+                                 mirror 是在原会话窗口里直接聊出来的回复
   add   {id, title, details, steps, needs} 一件任务；title 给人看，details 给做的人看
   task  id, on: 上一次改动, change 任务的改动：state 为 open、doing、need、done
   paused 是否都停下了
@@ -132,6 +137,8 @@ App 在 Agent 通道上发 `{op:"link", node}`，主机回 `{node}`，之后同�
 
 群里的一个成员就是一个会话，不是一个 Agent，所以它有自己的名字：坐下时主机给它一个（`seat.name`，见 `room-names.js`；群名里有汉字就用中文，否则用英文）。名字分二十六类，比如蜜源植物、宝石、星、节气、颜色、山、古城、古曲、航天器，全部在 `room-names.js` 里，加一类只是加一组。一个群只用一类，同一台主机上的各个群尽量各用一类，所以看名字也知道它是哪个群的；同一个群里不重名。名字写在记录里，人和 Agent 看到的是同一个；不带名字的旧记录照旧显示 Agent 的名字。座位记着它的会话，主机重启、或开着的会话太多被关掉之后，下次叫它时接着那一个。睡着的会话照样列在 `here.sessions` 里（带 `room`、`seat`，不在忙），所以从群里点进去的始终是它原来的对话。那个会话真的打不开了，主机才换一个新的，并在群里留一条 `{afresh: true}`：新会话被叫醒时会被告知这件事，并重新拿到群里最近说过的话。
 
+**已有会话当成员。** `room-open` 的 `seats`、`room-seat-add` 和 `room-seat-rebind` 可以让一个成员直接绑到存着的会话（`<agent>/<session>`），不新建会话；`room-session-options` 列出本机能连续的会话（DSH 的冷会话和外部后端的目录；已归档、已在别的群、空会话不选）。一个会话只能在一个群里；去恢复时主机确认会话存在，**导入的席位打不开时不会悄悄换新会话**，而是在群里留一条 `trouble`。导入可带 `history: {mode: 'off'|'digest'|'full', kinds: ['messages','tools','reasoning']}`：默认是覆盖**全部**所选条目的压缩稿（不会丢掉较早的内容），`full` 把完整记录存到 `<数据目录>/rooms/<群>/carries/`，群消息里只写摘录，用 `room-carry` 分片读取；不勾就不写。`seatMirror` 默认开，表示成员在原会话窗口里直接聊完的回合也作为一条 `say` 回群（不叫醒别人，群唤醒的那轮不重复贴）。主机在 `here.roomCaps` 报告这些能力，旧主机的入口在 App 里隐藏。
+
 ### 图片和文件
 
 人在群里说话时可以附上图片和文件，只限群里的成员和群在同一台设备上（字节不出这台主机）。
@@ -148,7 +155,11 @@ App 在 Agent 通道上发 `{op:"link", node}`，主机回 `{node}`，之后同�
 
 | op | 参数 |
 |---|---|
-| `room-open` | `text`、`agents`（别的设备上写 `codex@主机`）、`title?`、`cwd?`、`folders?`（主机 → 文件夹）、`each?`、`first?`（`agents` 里由谁开头，可以几个）→ `{room}` |
+| `room-open` | `text`、`agents`（别的设备上写 `codex@主机`）、`seats?`：`[{session, name?, mode?, history?, mirror?}]`、`title?`、`cwd?`、`folders?`（主机 → 文件夹）、`each?`、`first?`（由谁开头，可以几个；已有会话写它的 handle）→ `{room}` |
+| `room-seat-add` | `room`、`agent?` 与/或 `session?`、`name?`、`mode?`、`history?`、`mirror?` → `{seat, history?}`；已有会话只能加在本机 |
+| `room-seat-bind` | `room`、`seat`、`session`、`lead?`（群所在主机）、`name?`、`history?`、`mirror?` → `{seat, history?}`；在会话自己的主机上调用，用于别的设备上的旧会话 |
+| `room-session-options` | `{}` → `{sessions: [{key, agent, label, title, cwd, updatedAt?, model?, archived?, live?, seatedIn?: [{room, title}]}]}` |
+| `room-carry` | `room`、`id`、`offset?`、`limit?` → `{data, offset, next, total}`；`data` 是这段历史的一段文字，没有下一段时 `next` 为 null |
 | `room-say` | `room`、`text`、`to?`、`files?`：`[{name, mediaType, data}]`，`data` 是 base64 |
 | `room-file` | `room`、`file` → `{name, mediaType, size, data}`；这台主机没有它的字节得 `not-found` |
 | `room-made` | `room`、`task`、`path` → `{name, mediaType, size, data}`；只给该任务 `made` 里列出、`host` 是这台主机、且仍是不超过 2 MiB 的普通文件的路径，其余一律 `not-found` |

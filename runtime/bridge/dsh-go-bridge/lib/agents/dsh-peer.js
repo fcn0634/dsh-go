@@ -147,6 +147,44 @@ export function mountDshPeer(ctx, { getPeers, wanted, skips = () => false, peerD
     idle: key => (liveAgent(key)?.status ?? 'idle') === 'idle',
     describe: key => { const agent = liveAgent(key); return agent && describe(agent); },
     sessions: () => (agents()?.list() ?? []).filter(belongs).map(describe),
+    // Stored sessions the person may seat in a room, cold: nothing is loaded to list them.
+    savedSessions: async () => {
+      const c = controller();
+      if (typeof c?.list !== 'function') return [];
+      const items = (await c.list({}))?.items ?? [];
+      const archived = new Set(ctx.get('workspaceRegistry')?.archivedSessionIds ?? []);
+      return items.filter(session => session?.sessionId && session.origin !== 'subagent' && !session.parentSessionId)
+        .map(session => ({
+          key: PREFIX + session.sessionId, agent: 'dsh', label: 'DSH',
+          title: typeof session.projections?.title === 'string' ? session.projections.title : (session.projections?.title?.text ?? session.title ?? ''),
+          cwd: session.cwd ?? '', updatedAt: session.updatedAt ?? null,
+          ...(archived.has(session.sessionId) ? { archived: true } : {}),
+          ...(session.blank ? { blank: true } : {}),
+          ...(session.running ? { running: true } : {}),
+        }));
+    },
+    // A session's history read in pages from the store, without resuming it.
+    history: async key => {
+      const sessionId = key.slice(PREFIX.length), c = controller();
+      if (!sessionId || typeof c?.events !== 'function') return undefined;
+      const events = [];
+      let beforeSeq, complete = false;
+      for (let page = 0; page < 300; page++) {
+        const result = await c.events({
+          address: { kind: 'session', sessionId },
+          ...(beforeSeq === undefined ? {} : { beforeSeq }),
+          maxMessages: 500,
+        }, AbortSignal.timeout(30_000));
+        const got = (result?.records ?? []).map(record => record.event).filter(Boolean);
+        if (got.length === 0) { complete = !result?.hasMore; break; }
+        events.unshift(...got);
+        if (!result?.hasMore) { complete = true; break; }
+        const first = got[0].seq;
+        if (!Number.isSafeInteger(first) || first <= 0 || first === beforeSeq) break;
+        beforeSeq = first;
+      }
+      return { events, complete };
+    },
     read: key => liveAgent(key)?.session.snapshotEvents().flatMap(event => {
       if (event.type === 'user/message' && event.data.source?.kind === 'user') return [{ id: String(event.seq), who: 'asked', text: textOf(event.data.content) }];
       const text = event.type === 'assistant/message' ? textOf(event.data.message?.content) : '';

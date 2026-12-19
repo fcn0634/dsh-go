@@ -42,6 +42,7 @@ import '../common/pressable.dart';
 import 'hive_ask.dart';
 import '../../state/attachments.dart';
 import 'hive_bits.dart';
+import 'room_sessions_sheet.dart';
 import 'hive_files.dart';
 import 'hive_front.dart';
 import 'hive_map.dart' show HiveTint;
@@ -463,6 +464,21 @@ class _RoomPageState extends ConsumerState<RoomPage> {
                                     }),
                                   ),
                           ),
+                      if (liveRoom.source.watch != null && liveRoom.source.view.roomCaps.existingSessions)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                          child: TextButton(
+                            key: const ValueKey('room-members-add-session'),
+                            onPressed: () => unawaited(
+                              showRoomSessionsSheet(context, room: liveRoom, devices: liveModel.devices),
+                            ),
+                            child: Text(
+                              Localizations.localeOf(context).languageCode == 'zh'
+                                  ? '添加已有会话'
+                                  : 'Add an existing conversation',
+                            ),
+                          ),
+                        ),
                       if (liveRoom.source.watch != null)
                         Padding(
                           padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
